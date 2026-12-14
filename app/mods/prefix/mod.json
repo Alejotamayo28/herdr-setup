@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Terminal prefix",
+  "overlay": { "kind": "popup", "at": "top", "offset": 48, "width": 390, "height": 42 }
+}

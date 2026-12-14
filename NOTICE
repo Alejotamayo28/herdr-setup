@@ -1,0 +1,12 @@
+Herdr Setup
+Copyright 2026 Alejotamayo28
+
+This project includes modified derivatives of modules distributed with Herdr App 0.1.21:
+
+- app/mods/personal-agents, derived from sheet-side
+- app/mods/personal-pane, derived from sheet-pane
+- app/mods/personal-spaces, derived from sheet-side
+
+Herdr is developed by the Herdr project (https://github.com/herdrdev/herdr) and is distributed under the Apache License 2.0.
+
+The derivative modules were modified to provide the layout, navigation, grouping, agent tracking and pane behavior documented in this repository. This project is an independent community configuration and is not affiliated with or endorsed by the Herdr project.

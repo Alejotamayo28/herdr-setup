@@ -1,0 +1,55 @@
+onboarding = false
+[keys]
+prefix = "ctrl+space"
+
+reload_config = "prefix+q"
+detach = "prefix+d"
+
+new_tab = "prefix+c"
+rename_tab = "prefix+r"
+close_pane = "prefix+x"
+close_tab = "prefix+shift+k"
+
+new_workspace = "prefix+shift+c"
+rename_workspace = "prefix+shift+r"
+close_workspace = "prefix+shift+x"
+
+focus_pane_left = "prefix+h"
+focus_pane_down = "prefix+j"
+focus_pane_up = "prefix+k"
+focus_pane_right = "prefix+l"
+
+previous_tab = "prefix+p"
+next_tab = "prefix+n"
+switch_tab = "alt+1..9"
+
+previous_workspace = "alt+up"
+next_workspace = "alt+down"
+navigate_workspace_up = "k"
+navigate_workspace_down = "j"
+
+split_vertical = "prefix+enter"
+split_horizontal = "prefix+shift+enter"
+
+zoom = "prefix+z"
+toggle_sidebar = "prefix+b"
+
+[ui]
+agent_panel_sort = "priority"
+
+show_agent_labels_on_pane_borders = false
+prompt_new_tab_name = false
+
+status_indicators = "dots"
+[theme]
+name = "terminal"
+auto_switch = false
+
+[ui.toast]
+delivery = "off"
+
+[ui.sound]
+enabled = true
+
+[update]
+version_check = false

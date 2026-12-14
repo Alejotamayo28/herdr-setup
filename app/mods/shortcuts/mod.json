@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Shortcuts",
+  "overlay": { "kind": "dialog", "width": 650, "height": 710 }
+}
