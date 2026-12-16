@@ -1,14 +1,29 @@
 // Modified derivative of Herdr App 0.1.21; see LICENSE and NOTICE.
 import {state, update, prefs, assign, groupRows, reorder} from "./categories.js";
+import { Tree, internalRow } from "./tree.js";
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { agents, terminals, focused, spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+
+const HELPER_RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+const helperStatus = status => status === "failed" || status === "blocked" ? "blocked"
+  : status === "working" ? "working" : status === "done" || status === "completed" ? "done" : "idle";
+const helperUrgency = status => HELPER_RANK[helperStatus(status)] ?? 0;
+const helperState = terminal => terminal.status === "error" ? "blocked" : terminal.status === "done" ? "idle" : terminal.status;
 
 function programIcon(program, size, t) {
   if (!program?.icon) return null;
   return program.tint
     ? svg(program.icon).size(size).flex_none().text_color(t.foreground)
     : image(program.icon).size(size).flex_none();
+}
+
+function helperMark(t, status) {
+  const slot = h_flex().w(14).flex_none().items_center().justify_center();
+  if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
+  if (status === "blocked") return slot.child(div().size(7).rounded_full().bg(t.blocked));
+  if (status === "done") return slot.child(div().size(7).rounded_full().bg(t.done));
+  return status === "idle" ? slot.child(div().size(7).rounded_full().border(1.5).border_color(t.idle ?? t.dim)) : slot;
 }
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -154,6 +169,7 @@ export class SpaceList {
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
     if (checking()) return;
+    if (persist) this.tree = new Tree(cx);
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
     // Refresh only when the refs could have changed (see `due`).
@@ -534,7 +550,10 @@ export class SpaceList {
       this.current=active.id;
       this.selected=selected;
     }
-    this.agentPrograms = new Map(agents().map(a => [a.pane, a.program]));
+    const agentList = agents();
+    this.agentPrograms = new Map(agentList.map(a => [a.pane, a.program]));
+    this.listedAgents = new Set(agentList.map(a => a.address));
+    this.focusedAgent = focused()?.agent;
     this.byTab = new Map();
     for(const panel of panes()) {
       if(!this.byTab.has(panel.tab)) this.byTab.set(panel.tab,[]);
@@ -542,13 +561,37 @@ export class SpaceList {
       if(panel.focused) this.lastPane.set(panel.tab,panel.pane);
     }
     for(const id of this.lastPane.keys()) if(!this.byTab.has(id)) this.lastPane.delete(id);
+
+    const families = new Map();
+    for (const terminal of terminals()) {
+      if (!terminal.parent || terminal.state !== "live") continue;
+      if (!families.has(terminal.parent)) families.set(terminal.parent, []);
+      families.get(terminal.parent).push(terminal);
+    }
+    const agentByAddress = new Map(agentList.map(agent => [agent.address, agent]));
+    const tree = (parent, lead = []) => (families.get(parent) ?? []).flatMap((terminal, i, members) => {
+      const last = i === members.length - 1;
+      const status = agentByAddress.get(terminal.address)?.status ?? helperState(terminal);
+      const item = { terminal, status, lines: [...lead, last ? "└" : "├"] };
+      return [item, ...tree(terminal.address, [...lead, last ? "" : "│"])];
+    });
+    const helpers = new Map(agentList.map(agent => [agent.address, tree(agent.address)]));
+    const nested = new Set([...helpers.values()].flatMap(items => items.map(item => item.terminal.address)));
+    for (const agent of agentList) helpers.get(agent.address).push(...(this.tree?.rows(agent) ?? []));
+    this.helperGroups = new Map();
+    for (const agent of agentList) {
+      const members = helpers.get(agent.address) ?? [];
+      if (!members.length || nested.has(agent.address)) continue;
+      if (!this.helperGroups.has(agent.space)) this.helperGroups.set(agent.space, []);
+      this.helperGroups.get(agent.space).push({ agent, members });
+    }
     const rows = this.ordered(sp, ms);
     const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
     const draw = r => {
       const fill = markFill(t, colors[r.w.id]);
       const entries=collapsed ? [this.compact(r,t,fill)] : this.buildRows(r,t,fill,fromIndex,sp);
       if (r.w.id===this.preview) this.activeAt=before;
-      else if (!this.preview && r.w.active) this.activeAt=before+(entries.length>1 ? Math.max(0,r.w.tabs.findIndex(tab=>tab.active)) : 0);
+      else if (!this.preview && r.w.active) this.activeAt=before;
       before+=entries.length;
       return entries;
     };
@@ -675,52 +718,50 @@ export class SpaceList {
     const w=r.w, tabs=w.tabs.map(tab=>this.tabInfo(w,tab));
     const current=tabs.find(x=>x.tab.active) || tabs[0];
     const g=current?.focus?.cwd ? current.g : r.g;
-    // The space row occupies tab index zero. Keep actual indices for drag and scroll.
-    const open=tabs.length>1 && this.open.has(w.id);
-    const head=this.row({...r,g,open,primary:tabs[0]},t,fill,from,sp);
+    const groups=this.helperGroups.get(w.id) ?? [];
+    const helpers=groups.reduce((count, group) => count + group.members.length, 0);
+    const open=helpers>0 && this.open.has(w.id);
+    const head=this.row({...r,g,open,primary:current ?? tabs[0],helpers},t,fill,from,sp);
     if (!open) return [head];
-    return [head,...tabs.slice(1).map((item,i)=>this.tabRow(t,w,item,g,i+1,r.tree))];
+    return [head,...groups.flatMap((group,i)=>[
+      this.helperParentRow(t,group.agent,group.members,i===groups.length-1),
+      ...group.members.map(member=>this.helperRow(t,group.agent.address,member)),
+    ])];
   }
 
-  tabRow(t,w,{tab,focus,g,contexts,agent,mixed},main,index,tree) {
-    const active=w.active && tab.active, program=agent?.icon ? agent : focus?.program;
-    const name=label(tab,focus), hovered=this.hot===tab.id;
-    const different=g && (g.top!==main?.top || g.branch!==main?.branch);
-    const branchTag=g?.branch.match(/ESK-\d+/i)?.[0] || g?.branch.split("/").pop();
-    const stop=(_e,cx)=>cx.stop_propagation();
-    const status=tab.status;
-    return h_flex().id("vertical-tab-"+tab.id).flex_none().h(26).rounded(6)
-      .pl(tree?32:19).pr(7).gap(6).items_center().cursor_pointer()
-      .when(active,el=>el.bg(t.selected)).hover(s=>s.bg(t.hover))
-      .tooltip([name,...contexts].join("\n"))
-      .on_hover((over,cx)=>{this.hot=over?tab.id:null;cx.notify();})
-      .on_mouse_down("left",(e,cx)=>{
-        stop(e,cx);
-        if(e.click_count===2){this.dragTab=null;run("tab.rename",{id:tab.id});}
-        else this.dragTab={id:tab.id,space:w.id};
-      })
-      .on_mouse_up("left",(e,cx)=>{
-        stop(e,cx);
-        const from=this.dragTab;this.dragTab=null;
-        if(from?.space!==w.id)return;
-        if(from.id!==tab.id) run("tab.move",{id:from.id,index:index+1});
-        else run("tab.select",{id:tab.id});
-      })
-      .on_mouse_down("right",(e,cx)=>{
-        stop(e,cx);
-        openOverlay({mod:"menu",kind:"popup",width:200,props:{tab:"tab",target:{id:tab.id,space:w.id}}});
-      })
-      .child(div().text_color(t.dim).child(index===w.tabs.length-1?"└":"├"))
-      .child(programIcon(program,14,t) ?? svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(active?t.foreground:t.muted).child(name))
-      .when(different,el=>el.child(div().max_w(74).truncate().text_size(11).text_color(t.accent).child(branchTag)))
-      .when(mixed,el=>el.child(svg("mods/workspace-chrome/git-compare.svg").size(13).text_color(t.accent)))
-      .when(status==="working",el=>el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))
-      .when(status==="blocked" || status==="done",el=>el.child(div().size(6).rounded(3).bg(t[status])))
-      .when(hovered,el=>el.child(div().id("close-"+tab.id).p(3).tooltip("Close tab")
-        .on_mouse_down("left",stop).on_mouse_up("left",stop)
-        .on_click((e,cx)=>{stop(e,cx);run("tab.close",{id:tab.id});})
-        .child(svg("mods/pane/close.svg").size(11).text_color(t.muted))));
+  helperParentRow(t, agent, members, last) {
+    const pic=programIcon(agent.program,14,t);
+    const status=helperStatus([agent.status,...members.map(member=>member.status)]
+      .reduce((top,next)=>helperUrgency(next)>helperUrgency(top)?next:top,null));
+    const name=agent.program?.name || "Agent";
+    const detail=clean(agent.title);
+    return h_flex().id(`space-agent-${agent.address}`).h(27).pl(19).pr(7).gap(6).items_center().rounded(6)
+      .cursor_pointer().hover(el=>el.bg(t.hover)).tooltip([name,detail].filter(Boolean).join(" · "))
+      .on_click(()=>run("pane.focus",{pane:agent.pane}))
+      .child(div().w(9).flex_none().text_color(t.dim).child(last?"└":"├"))
+      .child(pic ?? svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium()
+        .text_color(agent.focused?t.foreground:t.muted).child(name))
+      .child(div().text_size(11).text_color(t.dim).child(String(members.length)))
+      .child(helperMark(t,status));
+  }
+
+  helperRow(t, parent, member) {
+    if (member.node) return internalRow(t,parent,member);
+    const {terminal,status,lines}=member;
+    const pic=programIcon(terminal.program,13,t);
+    const active=terminal.address===this.focusedAgent;
+    const name=terminal.name || terminal.template || terminal.program?.name || terminal.address;
+    return h_flex().id(`space-helper-${parent}-${terminal.address}`).h(25).pl(31).pr(7).items_center().rounded(6)
+      .when(active,el=>el.bg(t.selected)).hover(el=>el.bg(t.hover)).cursor_pointer()
+      .tooltip([name,terminal.address].filter(Boolean).join(" · "))
+      .on_click(()=>run(this.listedAgents.has(terminal.address)?"pane.focus":"terminal.peek",{terminal:terminal.address}))
+      .children(lines.map(line=>div().self_start().mt(-4).w(8).h(16).mr(3).flex_none()
+        .when(Boolean(line),el=>el.border_l(1.5).border_color(t.input))
+        .when(line==="└" || line==="├",el=>el.border_b(1.5).rounded_bl(6))))
+      .when(Boolean(pic),el=>el.child(div().mr(6).child(pic)))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(active?t.foreground:t.muted).child(name))
+      .child(helperMark(t,helperStatus(status)));
   }
 
   gitLine(w,g,tree,t) {
@@ -741,12 +782,12 @@ export class SpaceList {
     else run("space.select", {id:w.id});
   }
 
-  row({ w, i, g, tree, open, primary }, t, fill, fromIndex, sp) {
+  row({ w, i, g, tree, open, primary, helpers = 0 }, t, fill, fromIndex, sp) {
     const stop=(_e,cx)=>cx.stop_propagation();
     const group=this.groups.get(w.machine??null).find(g=>g.id===this.byId.get(w.id).group);
     const on = w.active;
     const selected = on && (!open || primary?.tab.active);
-    const children = Math.max(0,w.tabs.length-1);
+    const children = helpers;
     const status = primary?.tab.status;
     const icon = programIcon(primary?.agent,15,t);
     const hint = [...new Set([w.name,primary?.agent?.name,primary && label(primary.tab,primary.focus),...(primary?.contexts || [])].filter(Boolean))].join("\n");
@@ -805,7 +846,7 @@ export class SpaceList {
         .when(primary?.mixed,el=>el.child(svg("mods/workspace-chrome/git-compare.svg").size(13).text_color(t.accent)))
         .when(status==="working",el=>el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))
         .when(status==="blocked" || status==="done",el=>el.child(div().size(6).rounded(3).bg(t[status])))
-        .when(children>0,el=>el.child(div().text_size(11).text_color(t.muted).tooltip("Additional tabs").child(String(children)))))
+        .when(children>0,el=>el.child(div().text_size(11).text_color(t.muted).tooltip("Active sub-agents").child(String(children)))))
       .when(Boolean(g),el=>el.child(this.gitLine(w,g,tree,t)));
   }
 

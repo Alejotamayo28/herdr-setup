@@ -1,5 +1,6 @@
 // Modified derivative of Herdr App 0.1.21; see LICENSE and NOTICE.
 import { editor } from "./categories.js";
+import { details } from "./tree.js";
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, keys, layout, openOverlay, props, run, shared, setShared, spaces, theme, updates, window } from "herdr";
@@ -11,6 +12,12 @@ import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememb
 export default class SheetSide extends View {
   init(_props, cx) {
     const options = props();
+    if (options?.node) {
+      this.detail = options;
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      return;
+    }
     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
     this.part = options?.part ?? "spaces";
     const persist = !checking();
@@ -163,6 +170,7 @@ export default class SheetSide extends View {
 
   render() {
     const t = theme();
+    if (this.detail) return details(t, this.detail, this.handle);
     if (this.menu) return this.menu.render(t);
     const root = layout();
     const node = findNode(root, SIDEBAR.id);
