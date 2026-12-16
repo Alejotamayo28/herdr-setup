@@ -1,6 +1,6 @@
 # Herdr Setup
 
-Configuración comunitaria para Herdr App y Herdr Terminal en Omarchy. Incluye Spaces con categorías y worktrees, árbol de agentes, atajos, LazyGit y confirmación de copiado.
+Configuración comunitaria para Herdr App y Herdr Terminal en Omarchy. Incluye Spaces con categorías, worktrees y contador de actividad de agentes, atajos, LazyGit y confirmación de copiado.
 
 Este proyecto no es oficial ni está afiliado con Herdr. Algunos módulos son derivados modificados de Herdr App 0.1.21.
 
@@ -20,7 +20,7 @@ El instalador copia los módulos personales, el tema, el layout, los atajos y la
 
 ## Integraciones opcionales
 
-- Para el árbol de agentes, inicializa Codex y Claude Code. Comprueba que existen ~/.codex/hooks.json y ~/.claude/settings.json con objetos JSON válidos. Si falta alguno, crea únicamente el que falta con el contenido `{}`. Ejecuta `python3 ~/.local/share/herdr-agent-tree/install.py` para añadir los hooks. Revisa los permisos con `/hooks` y abre sesiones nuevas. Consulta [la guía del tracker](integrations/agent-tree/README.md).
+- Para el árbol de agentes, inicializa Codex, Claude Code y Pi. Comprueba que existen ~/.codex/hooks.json y ~/.claude/settings.json con objetos JSON válidos. Si falta alguno, crea únicamente el que falta con el contenido `{}`. Ejecuta `python3 ~/.local/share/herdr-agent-tree/install.py` para añadir los hooks y la extensión de Pi. Revisa los permisos con `/hooks`, recarga Pi y abre sesiones nuevas. Consulta [la guía del tracker](integrations/agent-tree/README.md).
 - Para las integraciones nativas de Herdr Terminal, consulta `herdr integration status` y usa `herdr integration install codex` o `herdr integration install claude` si faltan.
 - Integra [la preferencia de copia](integrations/codex/tui.toml) en la sección tui de ~/.codex/config.toml, sin duplicarla.
 - Añade [la regla de ventana](integrations/omarchy/herdr.lua) al final de ~/.config/hypr/hyprland.lua si aún no existe. Permite que Super + V use el pegado de terminal en Herdr App. Valida con `hyprctl reload` y `hyprctl configerrors`.

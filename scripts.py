@@ -20,7 +20,7 @@ FILES = {
     "app/layouts/personal.json": APP / "layouts/personal.json",
     "terminal/config.toml": HOME / ".config/herdr/config.toml",
 }
-for name in ("tracker.py", "test_tracker.py", "install.py", "README.md"):
+for name in ("tracker.py", "test_tracker.py", "install.py", "pi-extension.ts", "background_task.py", "README.md"):
     FILES["integrations/agent-tree/" + name] = TREE / name
 
 

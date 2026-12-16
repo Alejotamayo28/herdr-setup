@@ -1,29 +1,15 @@
 // Modified derivative of Herdr App 0.1.21; see LICENSE and NOTICE.
 import {state, update, prefs, assign, groupRows, reorder} from "./categories.js";
-import { Tree, internalRow } from "./tree.js";
+import { Tree } from "./tree.js";
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, focused, spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
-
-const HELPER_RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
-const helperStatus = status => status === "failed" || status === "blocked" ? "blocked"
-  : status === "working" ? "working" : status === "done" || status === "completed" ? "done" : "idle";
-const helperUrgency = status => HELPER_RANK[helperStatus(status)] ?? 0;
-const helperState = terminal => terminal.status === "error" ? "blocked" : terminal.status === "done" ? "idle" : terminal.status;
+import { agents, terminals, spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
 
 function programIcon(program, size, t) {
   if (!program?.icon) return null;
   return program.tint
     ? svg(program.icon).size(size).flex_none().text_color(t.foreground)
     : image(program.icon).size(size).flex_none();
-}
-
-function helperMark(t, status) {
-  const slot = h_flex().w(14).flex_none().items_center().justify_center();
-  if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
-  if (status === "blocked") return slot.child(div().size(7).rounded_full().bg(t.blocked));
-  if (status === "done") return slot.child(div().size(7).rounded_full().bg(t.done));
-  return status === "idle" ? slot.child(div().size(7).rounded_full().border(1.5).border_color(t.idle ?? t.dim)) : slot;
 }
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -141,7 +127,6 @@ export async function coreMachines() {
 export class SpaceList {
   constructor(cx, persist) {
     this.persist = persist;
-    this.open = new Set();
     this.lastPane = new Map();
     this.branches = new Map();
     this.git = {}; // location key -> { name, branch, ahead, behind, repo, linked }, null: not a repo
@@ -545,15 +530,11 @@ export class SpaceList {
     if(this.current && active?.id!==this.current) this.revealId=active?.id;
     const selected = active?.tabs.find(tab=>tab.active)?.id;
     if(active && (active.id!==this.current || selected!==this.selected)) {
-      if (active.id!==this.current) this.open.delete(this.current);
-      this.open.add(active.id);
       this.current=active.id;
       this.selected=selected;
     }
     const agentList = agents();
     this.agentPrograms = new Map(agentList.map(a => [a.pane, a.program]));
-    this.listedAgents = new Set(agentList.map(a => a.address));
-    this.focusedAgent = focused()?.agent;
     this.byTab = new Map();
     for(const panel of panes()) {
       if(!this.byTab.has(panel.tab)) this.byTab.set(panel.tab,[]);
@@ -562,28 +543,29 @@ export class SpaceList {
     }
     for(const id of this.lastPane.keys()) if(!this.byTab.has(id)) this.lastPane.delete(id);
 
-    const families = new Map();
-    for (const terminal of terminals()) {
-      if (!terminal.parent || terminal.state !== "live") continue;
-      if (!families.has(terminal.parent)) families.set(terminal.parent, []);
-      families.get(terminal.parent).push(terminal);
-    }
+    const terminalList = terminals();
     const agentByAddress = new Map(agentList.map(agent => [agent.address, agent]));
-    const tree = (parent, lead = []) => (families.get(parent) ?? []).flatMap((terminal, i, members) => {
-      const last = i === members.length - 1;
-      const status = agentByAddress.get(terminal.address)?.status ?? helperState(terminal);
-      const item = { terminal, status, lines: [...lead, last ? "└" : "├"] };
-      return [item, ...tree(terminal.address, [...lead, last ? "" : "│"])];
-    });
-    const helpers = new Map(agentList.map(agent => [agent.address, tree(agent.address)]));
-    const nested = new Set([...helpers.values()].flatMap(items => items.map(item => item.terminal.address)));
-    for (const agent of agentList) helpers.get(agent.address).push(...(this.tree?.rows(agent) ?? []));
-    this.helperGroups = new Map();
-    for (const agent of agentList) {
-      const members = helpers.get(agent.address) ?? [];
-      if (!members.length || nested.has(agent.address)) continue;
-      if (!this.helperGroups.has(agent.space)) this.helperGroups.set(agent.space, []);
-      this.helperGroups.get(agent.space).push({ agent, members });
+    const terminalByAddress = new Map(terminalList.map(terminal => [terminal.address, terminal]));
+    const ownerSpace = address => {
+      const seen = new Set();
+      let current = address;
+      while (current && !seen.has(current)) {
+        seen.add(current);
+        const agent = agentByAddress.get(current);
+        if (agent) return agent.space;
+        current = terminalByAddress.get(current)?.parent;
+      }
+      return null;
+    };
+    this.activityBySpace = new Map();
+    const addActivity = (space, count = 1) => {
+      if (space && count > 0) this.activityBySpace.set(space, (this.activityBySpace.get(space) ?? 0) + count);
+    };
+    for (const agent of agentList) addActivity(agent.space, this.tree?.active(agent) ?? 0);
+    for (const terminal of terminalList) {
+      if (!terminal.parent || terminal.state !== "live") continue;
+      const status = agentByAddress.get(terminal.address)?.status ?? terminal.status;
+      if (status === "working") addActivity(ownerSpace(terminal.address));
     }
     const rows = this.ordered(sp, ms);
     const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
@@ -718,63 +700,33 @@ export class SpaceList {
     const w=r.w, tabs=w.tabs.map(tab=>this.tabInfo(w,tab));
     const current=tabs.find(x=>x.tab.active) || tabs[0];
     const g=current?.focus?.cwd ? current.g : r.g;
-    const groups=this.helperGroups.get(w.id) ?? [];
-    const helpers=groups.reduce((count, group) => count + group.members.length, 0);
-    const open=helpers>0 && this.open.has(w.id);
-    const head=this.row({...r,g,open,primary:current ?? tabs[0],helpers},t,fill,from,sp);
-    if (!open) return [head];
-    return [head,...groups.flatMap((group,i)=>[
-      this.helperParentRow(t,group.agent,group.members,i===groups.length-1),
-      ...group.members.map(member=>this.helperRow(t,group.agent.address,member)),
-    ])];
+    const activity=this.activityBySpace?.get(w.id) ?? 0;
+    return [this.row({...r,g,activity,primary:current ?? tabs[0]},t,fill,from,sp)];
   }
 
-  helperParentRow(t, agent, members, last) {
-    const pic=programIcon(agent.program,14,t);
-    const status=helperStatus([agent.status,...members.map(member=>member.status)]
-      .reduce((top,next)=>helperUrgency(next)>helperUrgency(top)?next:top,null));
-    const name=agent.program?.name || "Agent";
-    const detail=clean(agent.title);
-    return h_flex().id(`space-agent-${agent.address}`).h(27).pl(19).pr(7).gap(6).items_center().rounded(6)
-      .cursor_pointer().hover(el=>el.bg(t.hover)).tooltip([name,detail].filter(Boolean).join(" · "))
-      .on_click(()=>run("pane.focus",{pane:agent.pane}))
-      .child(div().w(9).flex_none().text_color(t.dim).child(last?"└":"├"))
-      .child(pic ?? svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium()
-        .text_color(agent.focused?t.foreground:t.muted).child(name))
-      .child(div().text_size(11).text_color(t.dim).child(String(members.length)))
-      .child(helperMark(t,status));
+  activityIndicator(t, activity) {
+    return h_flex().flex_none().gap(4).items_center().text_color(t.working)
+      .child(svg("mods/workspace-chrome/spinner.svg").size(12).spin(900))
+      .child(div().text_size(11).child(`[${activity}]`));
   }
 
-  helperRow(t, parent, member) {
-    if (member.node) return internalRow(t,parent,member);
-    const {terminal,status,lines}=member;
-    const pic=programIcon(terminal.program,13,t);
-    const active=terminal.address===this.focusedAgent;
-    const name=terminal.name || terminal.template || terminal.program?.name || terminal.address;
-    return h_flex().id(`space-helper-${parent}-${terminal.address}`).h(25).pl(31).pr(7).items_center().rounded(6)
-      .when(active,el=>el.bg(t.selected)).hover(el=>el.bg(t.hover)).cursor_pointer()
-      .tooltip([name,terminal.address].filter(Boolean).join(" · "))
-      .on_click(()=>run(this.listedAgents.has(terminal.address)?"pane.focus":"terminal.peek",{terminal:terminal.address}))
-      .children(lines.map(line=>div().self_start().mt(-4).w(8).h(16).mr(3).flex_none()
-        .when(Boolean(line),el=>el.border_l(1.5).border_color(t.input))
-        .when(line==="└" || line==="├",el=>el.border_b(1.5).rounded_bl(6))))
-      .when(Boolean(pic),el=>el.child(div().mr(6).child(pic)))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(active?t.foreground:t.muted).child(name))
-      .child(helperMark(t,helperStatus(status)));
-  }
-
-  gitLine(w,g,tree,t) {
+  gitLine(w,g,tree,t,activity) {
     const count=g.ahead==null?"":"↑"+g.ahead+" ↓"+g.behind;
     const wt=base(g.top);
     const label=g.linked && wt!==w.name && wt!==g.branch && wt.length+g.branch.length<20 ? "WT "+wt : "WT";
     const hint=[g.top,g.branch,g.ref ? "Compared with "+g.ref+(count?" · "+count:" · unavailable"):"No tracking branch"].join("\n");
     return h_flex().id("git-"+w.id).pl(tree?31:18).h(19).gap(5).items_center().text_size(11.5)
       .tooltip(hint).text_color(t.muted)
-      .child(svg("mods/workspace-chrome/git-branch.svg").size(12).flex_none())
+      .when(activity>0,el=>el.child(this.activityIndicator(t,activity)))
+      .when(activity===0,el=>el.child(svg("mods/workspace-chrome/git-branch.svg").size(12).flex_none()))
       .child(div().flex_1().min_w(0).truncate().child(g.branch))
       .when(g.linked,el=>el.child(div().flex_none().text_size(10).rounded(4).px(4).bg(t.raised).text_color(t.accent).child(label)))
       .when(Boolean(count),el=>el.child(div().flex_none().text_size(11).text_color(g.behind?t.accent:t.muted).child(count)));
+  }
+
+  activityLine(w,tree,t,activity) {
+    return h_flex().id("activity-"+w.id).pl(tree?31:18).h(19).items_center()
+      .child(this.activityIndicator(t,activity));
   }
 
   selectRoot(w) {
@@ -782,12 +734,10 @@ export class SpaceList {
     else run("space.select", {id:w.id});
   }
 
-  row({ w, i, g, tree, open, primary, helpers = 0 }, t, fill, fromIndex, sp) {
-    const stop=(_e,cx)=>cx.stop_propagation();
+  row({ w, i, g, tree, activity = 0, primary }, t, fill, fromIndex, sp) {
     const group=this.groups.get(w.machine??null).find(g=>g.id===this.byId.get(w.id).group);
     const on = w.active;
-    const selected = on && (!open || primary?.tab.active);
-    const children = helpers;
+    const selected = on && (!primary || primary.tab.active);
     const status = primary?.tab.status;
     const icon = programIcon(primary?.agent,15,t);
     const hint = [...new Set([w.name,primary?.agent?.name,primary && label(primary.tab,primary.focus),...(primary?.contexts || [])].filter(Boolean))].join("\n");
@@ -797,7 +747,7 @@ export class SpaceList {
       .relative()
       .id(`space-${w.id}`)
       .px(8)
-      .h(g ? 49 : 29)
+      .h(g || activity>0 ? 49 : 29)
       .flex_none()
       .justify_center()
       .rounded(7)
@@ -833,10 +783,7 @@ export class SpaceList {
       })
       .on_mouse_down("right", () => this.menu(w))
       .child(h_flex().h(25).pl(tree?13:0).items_center().gap(6)
-        .child(children === 0 ? div().w(15).flex_none() : div().id("toggle-"+w.id).p(2).cursor_pointer()
-          .on_mouse_down("left",stop).on_mouse_up("left",stop)
-          .on_click((e,cx)=>{stop(e,cx);if(open)this.open.delete(w.id);else this.open.add(w.id);cx.notify();})
-          .child(svg("mods/workspace-chrome/chevron-"+(open?"down":"right")+".svg").size(11).text_color(t.muted)))
+        .child(div().w(15).flex_none())
         .when(tree,el=>el.child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.accent)))
         .when(!tree && (!icon || letters || emoji),el=>el.child(letters ? letterMark(w.name,fill,16,10)
           : emoji ? div().child(emoji) : div().size(9).rounded(3).bg(fill)))
@@ -845,9 +792,9 @@ export class SpaceList {
           .text_color(this.preview===w.id?t.accent:on?t.foreground:t.muted).child(emoji&&!tree?w.name.slice(emoji.length).trimStart():w.name))
         .when(primary?.mixed,el=>el.child(svg("mods/workspace-chrome/git-compare.svg").size(13).text_color(t.accent)))
         .when(status==="working",el=>el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))
-        .when(status==="blocked" || status==="done",el=>el.child(div().size(6).rounded(3).bg(t[status])))
-        .when(children>0,el=>el.child(div().text_size(11).text_color(t.muted).tooltip("Active sub-agents").child(String(children)))))
-      .when(Boolean(g),el=>el.child(this.gitLine(w,g,tree,t)));
+        .when(status==="blocked" || status==="done",el=>el.child(div().size(6).rounded(3).bg(t[status]))))
+      .when(Boolean(g),el=>el.child(this.gitLine(w,g,tree,t,activity)))
+      .when(!g && activity>0,el=>el.child(this.activityLine(w,tree,t,activity)));
   }
 
   compact({ w }, t, fill) {
